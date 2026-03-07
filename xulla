@@ -8,5 +8,5 @@ pyinstaller --onedir --windowed --name DefaceCefire ^
   app.py
 
 
-git tag v1.0.12
+git tag v1.0.0
 git push origin --tags
