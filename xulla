@@ -1,0 +1,12 @@
+pyinstaller --onedir --windowed --name DefaceCefire ^
+  --collect-all deface ^
+  --collect-all onnxruntime ^
+  --collect-all cv2 ^
+  --hidden-import deface.centerface ^
+  --hidden-import onnxruntime.capi._pybind_state ^
+  --hidden-import onnxruntime.providers.cuda ^
+  app.py
+
+
+git tag v1.0.12
+git push origin --tags

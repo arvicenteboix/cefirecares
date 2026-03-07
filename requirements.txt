@@ -1,0 +1,3 @@
+deface
+opencv-python
+onnxruntime-gpu[cuda,cudnn]
