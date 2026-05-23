@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk, messagebox, scrolledtext
 import threading
 import cv2
+import numpy as np
 from pathlib import Path
 from datetime import datetime
 from deface.centerface import CenterFace
@@ -9,10 +10,16 @@ import onnxruntime as ort
 
 
 def apply_mosaic(frame, x1, y1, x2, y2, mosaic_size):
+    fh, fw = frame.shape[:2]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(fw, x2), min(fh, y2)
+
     roi = frame[y1:y2, x1:x2]
     h, w = roi.shape[:2]
     if h > 0 and w > 0:
-        small = cv2.resize(roi, (mosaic_size, mosaic_size), interpolation=cv2.INTER_LINEAR)
+        w_small = max(1, w // mosaic_size)
+        h_small = max(1, h // mosaic_size)
+        small = cv2.resize(roi, (w_small, h_small), interpolation=cv2.INTER_LINEAR)
         frame[y1:y2, x1:x2] = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
     return frame
 
@@ -189,6 +196,7 @@ class DefaceGUI:
     def _worker(self):
         cap = None
         out = None
+        tmp_path = None
         try:
             import tempfile
             import subprocess
@@ -235,6 +243,7 @@ class DefaceGUI:
             skip_n      = max(1, self.skip_var.get())
             frame_idx   = 0
             last_dets   = []
+            prev_gray   = None
 
             scale   = infer_width / width
             infer_h = int(height * scale)
@@ -250,17 +259,47 @@ class DefaceGUI:
                 if not ret:
                     break
 
+                curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
                 if frame_idx % skip_n == 0:
                     small   = cv2.resize(frame, (infer_width, infer_h))
                     dets, _ = self._centerface(small, threshold=threshold)
                     last_dets = []
                     for det in dets:
-                        last_dets.append((
+                        last_dets.append([
                             max(0,      int(det[0] / scale)),
                             max(0,      int(det[1] / scale)),
                             min(width,  int(det[2] / scale)),
                             min(height, int(det[3] / scale)),
-                        ))
+                        ])
+                elif last_dets and prev_gray is not None:
+                    # Optical flow tracking
+                    centers = []
+                    for det in last_dets:
+                        cx = (det[0] + det[2]) / 2.0
+                        cy = (det[1] + det[3]) / 2.0
+                        centers.append([[cx, cy]])
+
+                    if centers:
+                        p0 = np.array(centers, dtype=np.float32)
+                        p1, st, err = cv2.calcOpticalFlowPyrLK(prev_gray, curr_gray, p0, None, winSize=(15, 15), maxLevel=2, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, 0.03))
+
+                        new_dets = []
+                        for i, (det, is_found) in enumerate(zip(last_dets, st)):
+                            if is_found[0]:
+                                dx = p1[i][0][0] - p0[i][0][0]
+                                dy = p1[i][0][1] - p0[i][0][1]
+                                new_dets.append([
+                                    int(det[0] + dx),
+                                    int(det[1] + dy),
+                                    int(det[2] + dx),
+                                    int(det[3] + dy)
+                                ])
+                            else:
+                                new_dets.append(det)
+                        last_dets = new_dets
+
+                prev_gray = curr_gray
 
                 for x1, y1, x2, y2 in last_dets:
                     frame = apply_mosaic(frame, x1, y1, x2, y2, mosaic_size)
@@ -327,10 +366,11 @@ class DefaceGUI:
             if cap: cap.release()
             if out: out.release()
             # Neteja temporal si ha fallat
-            try:
-                Path(tmp_path).unlink(missing_ok=True)
-            except Exception:
-                pass
+            if tmp_path:
+                try:
+                    Path(tmp_path).unlink(missing_ok=True)
+                except Exception:
+                    pass
             self.root.after(0, self._finish)
 
 
